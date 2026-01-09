@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Monopole Tower with Segment Position Labels</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 20px; display: flex; }
+.controls { width: 400px; margin-right: 20px; }
+label { display: inline-block; width: 140px; vertical-align: top; }
+input, select { margin-bottom: 5px; width: 200px; }
+button { margin-top: 10px; }
+.output { margin-top: 10px; padding: 10px; border: 1px solid #ccc; max-height: 400px; overflow-y: auto; }
+.segment-input { border: 1px dashed #ccc; padding: 5px; margin-bottom: 5px; cursor: grab; background: #fafafa; }
+.segment-input h4 { margin: 2px 0; }
+.segment-input.dragging { opacity: 0.5; }
+canvas { border: 1px solid #000; background: #f0f0f0; cursor: pointer; }
+.segment-label { font-weight: bold; color: #222; }
+</style>
+</head>
+<body>
+
+<div class="controls">
+<h2>Monopole Tower Configuration</h2>
+<label for="segments">Number of Segments:</label>
+<input type="number" id="segments" value="3" min="1">
+<button onclick="generateSegmentInputs()">Set Segments</button>
+
+<div id="segmentContainer"></div>
+
+<button onclick="calculateAndDraw()">Calculate & Visualize</button>
+<div class="output" id="output"></div>
+</div>
+
+<canvas id="towerCanvas" width="500" height="800"></canvas>
+
+<script>
+const materials = {
+    steel: { density: 7850, yield: 250e6, Cd: 1.2, E: 200e9 },
+    aluminum: { density: 2700, yield: 95e6, Cd: 1.2, E: 70e9 },
+    concrete: { density: 2400, yield: 30e6, Cd: 1.5, E: 25e9 },
+    pvc: { density: 1400, yield: 55e6, Cd: 1.2, E: 3e9 },
+    abs: { density: 1040, yield: 40e6, Cd: 1.2, E: 2e9 }
+};
+const rho_air = 1.225;
+const g = 9.81;
+let segmentData = [];
+
+function generateSegmentInputs(){
+    const num = parseInt(document.getElementById('segments').value);
+    const container = document.getElementById('segmentContainer');
+    container.innerHTML = '';
+    for(let i=0;i<num;i++){
+        const div = document.createElement('div');
+        div.className='segment-input';
+        div.draggable=true;
+        div.dataset.index=i;
+        div.innerHTML=`
+            <h4>Segment ${i+1}</h4>
+            <label>Height (m):</label><input type="number" value="5" class="seg-height"><br>
+            <label>Diameter (m):</label><input type="number" value="1" step="0.1" class="seg-diameter"><br>
+            <label>Wall Thickness (mm):</label><input type="number" value="5" class="seg-thickness"><br>
+            <label>Material:</label>
+            <select class="seg-material">${Object.keys(materials).map(m=>`<option value="${m}">${m.toUpperCase()}</option>`).join('')}</select><br>
+            <label>Top Load (kg):</label><input type="number" value="0" class="seg-topload"><br>
+            <label>Wind Speed (m/s):</label><input type="number" value="30" class="seg-wind"><br>
+            <div class="segment-label"></div>
+        `;
+        container.appendChild(div);
+    }
+    enableDragDrop(container);
+}
+
+generateSegmentInputs();
+
+function enableDragDrop(container){
+    let dragged=null;
+    container.querySelectorAll('.segment-input').forEach(seg=>{
+        seg.addEventListener('dragstart',e=>{
+            dragged=seg;
+            seg.classList.add('dragging');
+        });
+        seg.addEventListener('dragend',e=>{
+            seg.classList.remove('dragging');
+        });
+        seg.addEventListener('dragover',e=>e.preventDefault());
+        seg.addEventListener('drop',e=>{
+            if(dragged && dragged!==seg){
+                container.insertBefore(dragged, seg.nextSibling);
+                updateSegmentHeaders(container);
+            }
+        });
+    });
+}
+
+function updateSegmentHeaders(container){
+    const num=container.querySelectorAll('.segment-input').length;
+    container.querySelectorAll('.segment-input').forEach((seg,i)=>{
+        seg.querySelector('h4').innerText=`Segment ${i+1}`;
+        const labelDiv = seg.querySelector('.segment-label');
+        if(i===0) labelDiv.innerText='Base';
+        else if(i===num-1) labelDiv.innerText='Top';
+        else labelDiv.innerText='Middle';
+    });
+}
+
+function calculateAndDraw(){
+    const container = document.getElementById('segmentContainer');
+    const segments = container.querySelectorAll('.segment-input');
+    segmentData=[];
+    let cumulativeWeight=0;
+    let totalHeight=0;
+
+    segments.forEach(segDiv=>{
+        const H=parseFloat(segDiv.querySelector('.seg-height').value);
+        const D=parseFloat(segDiv.querySelector('.seg-diameter').value);
+        const thickness=parseFloat(segDiv.querySelector('.seg-thickness').value)/1000;
+        const matName=segDiv.querySelector('.seg-material').value;
+        const topLoad=parseFloat(segDiv.querySelector('.seg-topload').value)*g;
+        const wind=parseFloat(segDiv.querySelector('.seg-wind').value);
+        const mat=materials[matName];
+        const r_outer=D/2;
+        const r_inner=r_outer-thickness;
+        const area=Math.PI*(r_outer**2 - r_inner**2);
+        const segWeight=mat.density*g*area*H;
+        cumulativeWeight+=segWeight;
+        const axialLoad=cumulativeWeight+topLoad;
+        const bendingForce=0.5*rho_air*wind**2*mat.Cd*D*H;
+        const bendingMoment=bendingForce*(totalHeight+H/2);
+        const axialStress=axialLoad/area;
+        const bendingStress=bendingMoment*r_outer/(Math.PI*(r_outer**4 - r_inner**4)/4);
+        const totalStress=axialStress+bendingStress;
+        const I=Math.PI*(r_outer**4 - r_inner**4)/4;
+        const Pcr=Math.PI**2*mat.E*I/(H**2);
+        segmentData.push({H,D,r_outer,r_inner,axialLoad,axialStress,bendingStress,bendingMoment,totalStress,Pcr,segWeight,topLoad,wind,totalHeight});
+        totalHeight+=H;
+    });
+
+    drawTower(totalHeight);
+    displayResults();
+    updateSegmentHeaders(document.getElementById('segmentContainer'));
+}
+
+function drawTower(totalHeight){
+    const canvas=document.getElementById('towerCanvas');
+    const ctx=canvas.getContext('2d');
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const maxStress=Math.max(...segmentData.map(s=>s.totalStress));
+    const scaleY=canvas.height/(totalHeight*1.1);
+    const centerX=canvas.width/2;
+
+    segmentData.forEach(seg=>{
+        const segHeightPx=seg.H*scaleY;
+        const y=canvas.height-(seg.totalHeight+seg.H)*scaleY;
+        const radiusPx=seg.r_outer*50;
+        const ratio=Math.min(seg.totalStress/maxStress,1);
+        const color=`rgb(${Math.floor(255*ratio)},0,${Math.floor(255*(1-ratio))})`;
+        ctx.fillStyle=color;
+        ctx.fillRect(centerX-radiusPx,y,radiusPx*2,segHeightPx);
+        ctx.strokeStyle='black';
+        ctx.strokeRect(centerX-radiusPx,y,radiusPx*2,segHeightPx);
+        seg.yTop=y;
+        seg.yBottom=y+segHeightPx;
+
+        // Draw segment label (Base/Middle/Top)
+        ctx.fillStyle='black';
+        ctx.font='14px Arial';
+        let label='';
+        const idx=segmentData.indexOf(seg);
+        if(idx===0) label='Base';
+        else if(idx===segmentData.length-1) label='Top';
+        else label='Middle';
+        ctx.fillText(label, centerX+radiusPx+5, y+segHeightPx/2);
+    });
+}
+
+function displayResults(){
+    const output=document.getElementById('output');
+    output.innerHTML='';
+    const criticalIndex=segmentData.reduce((maxIdx,s,idx)=>s.totalStress>s.Pcr?idx:maxIdx,0);
+    segmentData.forEach((seg,i)=>{
+        const criticalMark=i===criticalIndex?'<strong style="color:red">CRITICAL</strong>':'';
+        let positionLabel='';
+        if(i===0) positionLabel='Base';
+        else if(i===segmentData.length-1) positionLabel='Top';
+        else positionLabel='Middle';
+        output.innerHTML+=`
+        <p><strong>Segment ${i+1} (${positionLabel})</strong> ${criticalMark}<br>
+        Height: ${seg.H} m<br>
+        Diameter: ${seg.D} m<br>
+        Axial Load: ${seg.axialLoad.toFixed(0)} N<br>
+        Axial Stress: ${(seg.axialStress/1e6).toFixed(2)} MPa<br>
+        Bending Stress: ${(seg.bendingStress/1e6).toFixed(2)} MPa<br>
+        Total Stress: ${(seg.totalStress/1e6).toFixed(2)} MPa<br>
+        Euler Buckling Load: ${seg.Pcr.toFixed(0)} N<br>
+        Top Load: ${seg.topLoad.toFixed(0)} N<br>
+        Wind: ${seg.wind} m/s
+        </p>
+        `;
+    });
+}
+
+// Hover highlight
+const canvas=document.getElementById('towerCanvas');
+canvas.addEventListener('mousemove',(e)=>{
+    const rect=canvas.getBoundingClientRect();
+    const y=e.clientY-rect.top;
+    const ctx=canvas.getContext('2d');
+    const totalHeight=segmentData.reduce((sum,s)=>sum+s.H,0);
+    const scaleY=canvas.height/(totalHeight*1.1);
+    const centerX=canvas.width/2;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const maxStress=Math.max(...segmentData.map(s=>s.totalStress));
+
+    segmentData.forEach(seg=>{
+        const segHeightPx=seg.H*scaleY;
+        const yTop=seg.yTop;
+        const ratio=Math.min(seg.totalStress/maxStress,1);
+        let color=`rgb(${Math.floor(255*ratio)},0,${Math.floor(255*(1-ratio))})`;
+        if(y>=seg.yTop && y<=seg.yBottom) color='yellow';
+        const radiusPx=seg.r_outer*50;
+        ctx.fillStyle=color;
+        ctx.fillRect(centerX-radiusPx,yTop,radiusPx*2,segHeightPx);
+        ctx.strokeStyle='black';
+        ctx.strokeRect(centerX-radiusPx,yTop,radiusPx*2,segHeightPx);
+
+        // Redraw labels
+        ctx.fillStyle='black';
+        ctx.font='14px Arial';
+        let label='';
+        const idx=segmentData.indexOf(seg);
+        if(idx===0) label='Base';
+        else if(idx===segmentData.length-1) label='Top';
+        else label='Middle';
+        ctx.fillText(label, centerX+radiusPx+5, yTop+segHeightPx/2);
+    });
+});
+</script>
+</body>
+</html>
